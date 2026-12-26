@@ -783,7 +783,7 @@ echo ""
 # --- skills ---
 
 echo "Skills:"
-check "handoff is the only skill" '[ "$(ls "$ROOT/skills")" = handoff ]'
+check "handoff and later are the only skills" '[ "$(ls "$ROOT/skills" | xargs)" = "handoff later" ]'
 check "contract names no removed skill" '! grep -q "attently:" "$ROOT/contract/session-start.md"'
 
 echo ""
@@ -803,7 +803,7 @@ echo ""
 
 echo "Manifest honesty:"
 PJ="$ROOT/.claude-plugin/plugin.json"
-check "version 0.8.2" '[ "$(jq -r .version "$PJ")" = 0.8.2 ]'
+check "version 0.9.0" '[ "$(jq -r .version "$PJ")" = 0.9.0 ]'
 check "manifest no longer claims to store nothing" '! grep -qi "stores nothing" "$PJ"'
 check "manifest names where the ring stores" 'grep -q "~/.claude/attently/ring/" "$PJ"'
 check "manifest names what it reads" 'grep -q "today.md" "$PJ" && grep -q "phaseConfigs" "$PJ" && grep -q "areas.md" "$PJ" && grep -q "ai-title" "$PJ"'
@@ -862,6 +862,44 @@ check "cwd brief older than 6 h is ignored" '[[ "$(pick "")" != *"Resume brief"*
 check "skills/handoff exists, model invocation disabled" 'grep -q "disable-model-invocation: true" "$ROOT/skills/handoff/SKILL.md"'
 unset ATTENTLY_HANDOFF_DIR
 
+echo ""
+
+# --- later (fake `open` records the Things URL) ---
+
+echo "Later:"
+LT=$(mktemp -d); export ATTENTLY_LATER_DIR="$LT/later" URL_LOG="$LT/url"
+LATER="$ROOT/bin/attently-later"
+printf '#!/bin/sh\nprintf "%%s\\n" "$1" >>"$URL_LOG"\n' >"$LT/open"; chmod +x "$LT/open"; export ATTENTLY_OPEN="$LT/open"
+REPO="$LT/it's a repo"; mkdir -p "$REPO"
+git -C "$REPO" init -q -b main; git -C "$REPO" -c user.name=t -c user.email=t@t -c commit.gpgsign=false commit -q --allow-empty -m x
+BRIEF=$'next: merge A & B?\nblocked on: nothing\nresume: src/a.ts\n\nPRIVATE BODY'
+later() { (cd "$REPO" && printf '%s\n' "$BRIEF" | bash "$LATER" "$@"); }
+later_note() { python3 -c 'import sys,urllib.parse as u; print(u.parse_qs(u.urlsplit(open(sys.argv[1]).readlines()[0].strip()).query)[sys.argv[2]][0])' "$URL_LOG" "$1"; }
+
+out=$(later 2999-01-04 merge-ab); F="$ATTENTLY_LATER_DIR/2999-01-04-merge-ab.md"
+check "writes the brief, header first" '[ "$(head -1 "$F")" = "next: merge A & B?" ] && grep -q "PRIVATE BODY" "$F"'
+check "adds cwd and git state" 'grep -qxF "cwd: $REPO" "$F" && grep -qE "^state: main@[0-9a-f]+, no upstream, 0 uncommitted$" "$F"'
+check "to-do: title and date survive encoding" '[ "$(later_note title)" = "merge A & B?" ] && [ "$(later_note when)" = 2999-01-04 ]'
+check "to-do: link back, body stays home" '[[ "$(later_note notes)" == *"claude-cli://open?cwd="* && "$(later_note notes)" != *PRIVATE* ]]'
+claude() { printf '%s|%s' "$PWD" "$1"; }
+check "back command runs from a path with a quote and spaces" '[[ "$(eval "$(printf "%s\n" "$out" | sed -n "s/^back: //p")")" == "$REPO|Read $F."* ]]'
+unset -f claude
+later 2999-01-04 merge-ab >/dev/null
+check "a second deferral keeps the first" '[ "$(ls "$ATTENTLY_LATER_DIR" | wc -l)" -eq 2 ]'
+later someday idea >/dev/null
+check "someday goes to Things as someday" 'tail -1 "$URL_LOG" | grep -q "when=someday"'
+n=$(ls "$ATTENTLY_LATER_DIR" | wc -l)
+check "refuses a past date, loose words, a bad slug" '! later 2020-01-01 a && ! later friday a && ! later someday ../a'
+BRIEF="no header"; check "refuses a brief without its header" '! later someday a'
+check "a refusal writes nothing" '[ "$(ls "$ATTENTLY_LATER_DIR" | wc -l)" -eq "$n" ]'
+BRIEF=$'next: a\nblocked on: b\nresume: c'
+out=$(ATTENTLY_OPEN=false later someday no-things)
+check "no Things: brief kept, no cue claimed" '[ -f "$ATTENTLY_LATER_DIR/someday-no-things.md" ] && [[ "$out" == *"cue: none set"* && "$out" == *"back: cd "* ]]'
+out=$(cd "$REPO" && HOME="$LT" ATTENTLY_LATER_DIR= bash "$LATER" someday x <<<"$BRIEF"
+  printf '{"cwd":"%s"}' "$REPO" | env -u CMUX_SURFACE_ID -u ATTENTLY_HANDOFF_DIR HOME="$LT" CLAUDE_PLUGIN_ROOT="$ROOT" bash "$SCRIPT" hook session-start)
+check "pane pickup never takes a deferred brief" '[ -f "$LT/.claude/attently/later/someday-x.md" ] && [[ "$out" != *"Resume brief:"* ]]'
+check "skills/later: model invocation disabled" 'grep -q "disable-model-invocation: true" "$ROOT/skills/later/SKILL.md"'
+rm -rf "$LT"; unset ATTENTLY_LATER_DIR ATTENTLY_OPEN URL_LOG
 echo ""
 
 # --- summary ---

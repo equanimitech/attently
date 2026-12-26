@@ -30,8 +30,8 @@ have the conclusion, not an abridgement of it.
 The session-start hook injects the full depth contract *and* the rendering rules into every
 session. Inside cmux, prompt / Stop / SessionEnd / Subagent hooks add the ring (below). No CLAUDE.md edits needed. No skill loads required for the rules to take effect.
 
-The injection carries everything a session needs to change behavior. The one skill is
-`/handoff`, which you run yourself.
+The injection carries everything a session needs to change behavior. The two skills,
+`/handoff` and `/later`, you run yourself.
 
 ## Why a hook, not a skill
 
@@ -273,6 +273,13 @@ Self-contained. Nothing else to install, and it depends on no other plugin or sk
 | Skill | Owns |
 |---|---|
 | `handoff` | a resume brief for the next session in this pane (`/handoff`) |
+| `later` | a brief for another day, and a Things to-do that leads back to it (`/later next week`) |
+
+`/later friday` keeps a brief in `~/.claude/attently/later/` and adds one to-do to Things, dated
+Friday ("eventually" goes to Someday). The to-do carries the brief's three header lines, a
+`claude-cli://` link and a command to paste; the body stays on your machine. Pressing the link
+fills in the prompt and waits for your Enter. attently schedules nothing and starts nothing.
+Needs `jq`, and Things on macOS for the to-do; without it you get the brief and the command.
 
 `hooks/` carries the session-start contract, the per-turn reminder, and the ring; `contract/` holds their
 text as data -- editable without touching code, and readable by anyone auditing what the plugin

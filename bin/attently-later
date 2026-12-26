@@ -1,0 +1,67 @@
+#!/usr/bin/env bash
+# attently-later <YYYY-MM-DD|someday> <slug>   -- the brief on stdin
+#
+# Keeps the brief in $ATTENTLY_LATER_DIR (default ~/.claude/attently/later), one file per
+# deferral, with a `cwd:` and a `state:` line added under its three header lines. Then adds one
+# to-do to Things that leads back to it. Only the header lines reach Things, never the body.
+# Schedules nothing and starts nothing: Things owns the date, Enter stays with the reader.
+set -u
+
+die() { echo "attently-later: $1" >&2; exit 2; }
+enc() { printf '%s' "$1" | jq -sRr @uri; }
+quote() { printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"; }
+
+# "<branch>@<sha>, <pushed|N unpushed|no upstream>, <N> uncommitted", or "no git repo".
+git_state() {
+  local sha branch ahead push dirty
+  sha=$(git rev-parse --short HEAD 2>/dev/null) || { echo "no git repo"; return; }
+  branch=$(git symbolic-ref --short -q HEAD || echo detached)
+  if ahead=$(git rev-list --count '@{upstream}..HEAD' 2>/dev/null); then
+    if [ "$ahead" -eq 0 ]; then push=pushed; else push="$ahead unpushed"; fi
+  else push="no upstream"; fi
+  dirty=$(git status --porcelain 2>/dev/null | wc -l | tr -d ' ')
+  echo "$branch@$sha, $push, $dirty uncommitted"
+}
+
+command -v jq >/dev/null 2>&1 || die "needs jq"
+when="${1:-}"; slug="${2:-}"
+case "$when" in
+  someday) ;;
+  [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9])
+    [[ "$when" < "$(date +%Y-%m-%d)" ]] && die "$when is in the past" ;;
+  *) die "when must be YYYY-MM-DD or someday, got '$when'" ;;
+esac
+[[ "$slug" =~ ^[a-z0-9][a-z0-9-]*$ ]] || die "slug must be kebab-case, got '$slug'"
+
+brief=$(cat)
+header=$(printf '%s\n' "$brief" | head -n 3)
+i=0
+for key in next "blocked on" resume; do
+  i=$((i + 1))
+  [[ "$(printf '%s\n' "$header" | sed -n "${i}p")" == "$key: "* ]] || die "brief line $i must start with '$key: '"
+done
+
+dir="${ATTENTLY_LATER_DIR:-$HOME/.claude/attently/later}"
+mkdir -p "$dir" || die "cannot create $dir"
+file="$dir/$when-$slug.md"; n=2
+while [ -e "$file" ]; do file="$dir/$when-$slug-$n.md"; n=$((n + 1)); done
+{
+  printf '%s\ncwd: %s\nstate: %s\n' "$header" "$PWD" "$(git_state)"
+  printf '%s\n' "$brief" | tail -n +4
+} >"$file" || die "cannot write $file"
+
+prompt="Read $file. Compare its state: line with the repo and tell me what changed since, then carry on from resume:."
+link="claude-cli://open?cwd=$(enc "$PWD")&q=$(enc "$prompt")"
+cmd="cd $(quote "$PWD") && claude $(quote "$prompt")"
+title=$(printf '%s\n' "$header" | sed -n '1s/^next: //p')
+notes=$(printf '%s\n\nOpen: %s\n\nOr paste: %s' "$header" "$link" "$cmd")
+url="things:///add?title=$(enc "$title")&when=$when&notes=$(enc "$notes")"
+
+echo "brief: $file"
+# ATTENTLY_OPEN stands in for macOS `open` in the tests. `open` fails when no app takes things://.
+if "${ATTENTLY_OPEN:-open}" "$url" >/dev/null 2>&1; then
+  echo "cue: sent to Things, $when"
+else
+  echo "cue: none set (Things not reachable from here)"
+fi
+echo "back: $cmd"
